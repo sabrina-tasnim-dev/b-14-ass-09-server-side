@@ -1,5 +1,6 @@
-
 import express from "express";
+import { verifyToken } from "../middleware/verifyToken.js";
+import { verifyTechnician } from "../middleware/verifyRole.js";
 
 const router = express.Router();
 
