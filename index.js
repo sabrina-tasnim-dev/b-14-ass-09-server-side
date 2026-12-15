@@ -1,27 +1,45 @@
 import express from "express";
 import cors from"cors";
 import dotenv from "dotenv"
-import { connectToMongoDB } from "./api/src/config/db.js";
+import serviceRoutes from "./src/routes/serviceRoutes.js";
+import bookingRoutes from "./src/routes/bookingRoutes.js";
+import { connectToMongoDB } from "./src/app/config/db.js";
 
 dotenv.config();
 
 const app=express();
-
 const PORT=process.env.PORT||5000;
 
-app.use(cors());
+app.use(cors(
+  {
+    origin: "http://localhost:3000",
+    credentials: true,
+  }
+));
 app.use(express.json());
+
+app.use("/api/bookings", bookingRoutes);
+
+app.use("/api/services",serviceRoutes)
 
 app.get("/",(req,res)=>{
     res.send("FixMate Backend is Running!")
 });
 
 const startServer=async()=>{
-    await connectToMongoDB();
+ try{
+    const db= await connectToMongoDB();
+
+   app.locals.db=db;
 
 app.listen(PORT,()=>{
   console.log(`Server is running on port ${PORT}`);  
 })
+ }
+catch (error) {
+    console.error("Server startup failed:", error);
+    process.exit(1);
+  }
 };
 startServer();
 
