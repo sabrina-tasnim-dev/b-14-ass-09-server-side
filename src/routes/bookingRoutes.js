@@ -390,4 +390,77 @@ router.patch("/:id/reject", verifyToken, verifyTechnician, async (req, res) => {
   }
 });
 
+// Start work on a booking (assigned technician only, "accepted" ->
+// "in-progress"). The status filter in the update keeps the transition
+// atomic: a second concurrent request matches nothing and gets a 409.
+router.patch("/:id/start", verifyToken, verifyTechnician, async (req, res) => {
+  try {
+    const db = req.app.locals.db;
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid booking ID.",
+      });
+    }
+
+    const _id = new ObjectId(id);
+    const booking = await db.collection("bookings").findOne({
+      _id,
+      technicianEmail: req.user.email,
+    });
+
+    if (!booking) {
+      return res.status(404).json({
+        success: false,
+        message: "Booking not found.",
+      });
+    }
+
+    if (booking.status !== "accepted") {
+      return res.status(409).json({
+        success: false,
+        message: "Only accepted bookings can be started.",
+      });
+    }
+
+    const result = await db.collection("bookings").updateOne(
+      {
+        _id,
+        technicianEmail: req.user.email,
+        status: "accepted",
+      },
+      {
+        $set: {
+          status: "in-progress",
+          startedAt: new Date(),
+        },
+      }
+    );
+
+    if (result.matchedCount === 0) {
+      return res.status(409).json({
+        success: false,
+        message: "Only accepted bookings can be started.",
+      });
+    }
+
+    const updated = await db.collection("bookings").findOne({ _id });
+
+    res.status(200).json({
+      success: true,
+      message: "Work started successfully.",
+      booking: updated,
+    });
+  } catch (error) {
+    console.error("Booking start failed:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Failed to start booking.",
+    });
+  }
+});
+
 export default router;
