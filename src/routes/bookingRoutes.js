@@ -2,42 +2,90 @@
 import express from "express";
 import { ObjectId } from "mongodb";
 import { verifyToken } from "../middleware/verifyToken.js";
-import { verifyCustomer } from "../middleware/verifyRole.js";
+import { verifyCustomer, verifyTechnician } from "../middleware/verifyRole.js";
 
 const router = express.Router();
+
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+// Local calendar date as YYYY-MM-DD (used to reject past preferred dates).
+function todayIsoDate() {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${now.getFullYear()}-${month}-${day}`;
+}
+
+function asTrimmedString(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+// Shared validation for the booking payload. Returns either
+// `{ value }` with the cleaned fields or `{ message }` with a 400 message.
+function validateBookingPayload(body = {}) {
+  const serviceId = asTrimmedString(body.serviceId);
+  const customerPhone = asTrimmedString(body.customerPhone);
+  const address = asTrimmedString(body.address);
+  const preferredDate = asTrimmedString(body.preferredDate);
+  const problemDescription = asTrimmedString(body.problemDescription);
+
+  if (
+    !serviceId ||
+    !customerPhone ||
+    !address ||
+    !preferredDate ||
+    !problemDescription
+  ) {
+    return { message: "Please provide all required booking information." };
+  }
+
+  if (!ObjectId.isValid(serviceId)) {
+    return { message: "Invalid service ID." };
+  }
+
+  if (
+    !DATE_PATTERN.test(preferredDate) ||
+    Number.isNaN(Date.parse(`${preferredDate}T00:00:00`))
+  ) {
+    return {
+      message: "Preferred date must be a valid date in YYYY-MM-DD format.",
+    };
+  }
+
+  if (preferredDate < todayIsoDate()) {
+    return { message: "Preferred date cannot be in the past." };
+  }
+
+  if (customerPhone.length < 6) {
+    return { message: "Please provide a valid contact phone number." };
+  }
+
+  if (problemDescription.length < 10) {
+    return {
+      message: "Please describe the problem in at least 10 characters.",
+    };
+  }
+
+  return {
+    value: { serviceId, customerPhone, address, preferredDate, problemDescription },
+  };
+}
 
 // Create a new booking
 router.post("/", verifyToken, verifyCustomer, async (req, res) => {
   try {
     const db = req.app.locals.db;
 
-    const {
-      serviceId,
-      customerPhone,
-      address,
-      preferredDate,
-      problemDescription,
-    } = req.body;
-
-    if (
-      !serviceId ||
-      !customerPhone ||
-      !address ||
-      !preferredDate ||
-      !problemDescription
-    ) {
+    const validated = validateBookingPayload(req.body);
+    if (validated.message) {
       return res.status(400).json({
         success: false,
-        message: "Please provide all required booking information.",
+        message: validated.message,
       });
     }
 
-    if (!ObjectId.isValid(serviceId)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid service ID.",
-      });
-    }
+    const { serviceId, customerPhone, address, preferredDate, problemDescription } =
+      validated.value;
 
     // Find an approved and available service
     const service = await db.collection("services").findOne({
@@ -115,6 +163,229 @@ router.post("/", verifyToken, verifyCustomer, async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Failed to create booking.",
+    });
+  }
+});
+
+// All bookings that belong to the signed-in customer. Ownership comes from
+// the verified JWT, never from the query string or request body.
+router.get("/", verifyToken, verifyCustomer, async (req, res) => {
+  try {
+    const db = req.app.locals.db;
+
+    const bookings = await db
+      .collection("bookings")
+      .find({ customerEmail: req.user.email })
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    res.status(200).json({
+      success: true,
+      count: bookings.length,
+      bookings,
+    });
+  } catch (error) {
+    console.error("Failed to fetch bookings:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Failed to fetch bookings.",
+    });
+  }
+});
+
+// Every booking assigned to the signed-in technician, newest first. Ownership
+// comes from the verified JWT, never from the query string or request body.
+router.get("/technician", verifyToken, verifyTechnician, async (req, res) => {
+  try {
+    const db = req.app.locals.db;
+
+    const bookings = await db
+      .collection("bookings")
+      .find({ technicianEmail: req.user.email })
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    res.status(200).json({
+      success: true,
+      count: bookings.length,
+      bookings,
+    });
+  } catch (error) {
+    console.error("Failed to fetch technician bookings:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Failed to fetch your requests.",
+    });
+  }
+});
+
+// Cancel a booking. Only the owner may cancel, and only while it is still
+// in the "requested" state.
+router.patch("/:id/cancel", verifyToken, verifyCustomer, async (req, res) => {
+  try {
+    const db = req.app.locals.db;
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid booking ID.",
+      });
+    }
+
+    const booking = await db.collection("bookings").findOne({
+      _id: new ObjectId(id),
+      customerEmail: req.user.email,
+    });
+
+    if (!booking) {
+      return res.status(404).json({
+        success: false,
+        message: "Booking not found.",
+      });
+    }
+
+    if (booking.status !== "requested") {
+      return res.status(409).json({
+        success: false,
+        message: "Only bookings that are still requested can be cancelled.",
+      });
+    }
+
+    const result = await db.collection("bookings").updateOne(
+      {
+        _id: new ObjectId(id),
+        customerEmail: req.user.email,
+        status: "requested",
+      },
+      {
+        $set: {
+          status: "cancelled",
+          cancelledAt: new Date(),
+        },
+      }
+    );
+
+    if (result.matchedCount === 0) {
+      return res.status(409).json({
+        success: false,
+        message: "Only bookings that are still requested can be cancelled.",
+      });
+    }
+
+    const cancelled = await db
+      .collection("bookings")
+      .findOne({ _id: new ObjectId(id) });
+
+    res.status(200).json({
+      success: true,
+      message: "Booking cancelled successfully.",
+      booking: cancelled,
+    });
+  } catch (error) {
+    console.error("Booking cancellation failed:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Failed to cancel booking.",
+    });
+  }
+});
+
+// Technician decision on a request: accept or reject. Only the booking's
+// assigned technician may decide, and only while it is still "requested".
+async function decideBooking(req, res, action) {
+  const db = req.app.locals.db;
+  const { id } = req.params;
+
+  const status = action === "accept" ? "accepted" : "rejected";
+
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid booking ID.",
+    });
+  }
+
+  const _id = new ObjectId(id);
+  const booking = await db.collection("bookings").findOne({
+    _id,
+    technicianEmail: req.user.email,
+  });
+
+  if (!booking) {
+    return res.status(404).json({
+      success: false,
+      message: "Booking not found.",
+    });
+  }
+
+  if (booking.status !== "requested") {
+    return res.status(409).json({
+      success: false,
+      message: `Only bookings that are still requested can be ${action}ed.`,
+    });
+  }
+
+  const result = await db.collection("bookings").updateOne(
+    {
+      _id,
+      technicianEmail: req.user.email,
+      status: "requested",
+    },
+    {
+      $set: {
+        status,
+        [status === "accepted" ? "acceptedAt" : "rejectedAt"]: new Date(),
+      },
+    }
+  );
+
+  if (result.matchedCount === 0) {
+    return res.status(409).json({
+      success: false,
+      message: `Only bookings that are still requested can be ${action}ed.`,
+    });
+  }
+
+  const updated = await db.collection("bookings").findOne({ _id });
+
+  res.status(200).json({
+    success: true,
+    message:
+      action === "accept"
+        ? "Booking accepted successfully."
+        : "Booking rejected successfully.",
+    booking: updated,
+  });
+}
+
+// Accept a request (assigned technician only, "requested" -> "accepted").
+router.patch("/:id/accept", verifyToken, verifyTechnician, async (req, res) => {
+  try {
+    await decideBooking(req, res, "accept");
+  } catch (error) {
+    console.error("Booking accept failed:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Failed to accept booking.",
+    });
+  }
+});
+
+// Reject a request (assigned technician only, "requested" -> "rejected").
+router.patch("/:id/reject", verifyToken, verifyTechnician, async (req, res) => {
+  try {
+    await decideBooking(req, res, "reject");
+  } catch (error) {
+    console.error("Booking reject failed:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Failed to reject booking.",
     });
   }
 });

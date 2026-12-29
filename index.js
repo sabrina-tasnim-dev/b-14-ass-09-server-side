@@ -1,9 +1,10 @@
 import express from "express";
 import cors from"cors";
 import dotenv from "dotenv"
+import { connectToMongoDB } from "./src/app/config/db.js";
 import serviceRoutes from "./src/routes/serviceRoutes.js";
 import bookingRoutes from "./src/routes/bookingRoutes.js";
-import { connectToMongoDB } from "./src/app/config/db.js";
+
 
 dotenv.config();
 
