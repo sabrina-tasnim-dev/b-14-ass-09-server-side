@@ -4,6 +4,7 @@ import dotenv from "dotenv"
 import { connectToMongoDB } from "./src/app/config/db.js";
 import serviceRoutes from "./src/routes/serviceRoutes.js";
 import bookingRoutes from "./src/routes/bookingRoutes.js";
+import adminRoutes from "./src/routes/adminRoutes.js";
 
 
 dotenv.config();
@@ -22,6 +23,8 @@ app.use(express.json());
 app.use("/api/bookings", bookingRoutes);
 
 app.use("/api/services",serviceRoutes)
+
+app.use("/api/admin", adminRoutes);
 
 app.get("/",(req,res)=>{
     res.send("FixMate Backend is Running!")
