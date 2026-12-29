@@ -20,6 +20,16 @@ function asTrimmedString(value) {
   return typeof value === "string" ? value.trim() : "";
 }
 
+// The final amount must be a positive, finite number. Numeric strings are
+// accepted because JSON clients may send the field as text; anything else
+// (missing, zero, negative, NaN) returns null.
+function parseFinalAmount(value) {
+  const amount = typeof value === "string" ? Number(value.trim()) : value;
+  return typeof amount === "number" && Number.isFinite(amount) && amount > 0
+    ? amount
+    : null;
+}
+
 // Shared validation for the booking payload. Returns either
 // `{ value }` with the cleaned fields or `{ message }` with a 400 message.
 function validateBookingPayload(body = {}) {
@@ -459,6 +469,88 @@ router.patch("/:id/start", verifyToken, verifyTechnician, async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Failed to start booking.",
+    });
+  }
+});
+
+// Complete a booking (assigned technician only, "in-progress" ->
+// "completed"). The status filter in the update keeps the transition
+// atomic: a second concurrent request matches nothing and gets a 409.
+router.patch("/:id/complete", verifyToken, verifyTechnician, async (req, res) => {
+  try {
+    const db = req.app.locals.db;
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid booking ID.",
+      });
+    }
+
+    const finalAmount = parseFinalAmount(req.body?.finalAmount);
+    if (finalAmount === null) {
+      return res.status(400).json({
+        success: false,
+        message: "Final amount must be a positive number.",
+      });
+    }
+
+    const _id = new ObjectId(id);
+    const booking = await db.collection("bookings").findOne({
+      _id,
+      technicianEmail: req.user.email,
+    });
+
+    if (!booking) {
+      return res.status(404).json({
+        success: false,
+        message: "Booking not found.",
+      });
+    }
+
+    if (booking.status !== "in-progress") {
+      return res.status(409).json({
+        success: false,
+        message: "Only in-progress bookings can be completed.",
+      });
+    }
+
+    const result = await db.collection("bookings").updateOne(
+      {
+        _id,
+        technicianEmail: req.user.email,
+        status: "in-progress",
+      },
+      {
+        $set: {
+          status: "completed",
+          finalAmount,
+          completedAt: new Date(),
+        },
+      }
+    );
+
+    if (result.matchedCount === 0) {
+      return res.status(409).json({
+        success: false,
+        message: "Only in-progress bookings can be completed.",
+      });
+    }
+
+    const updated = await db.collection("bookings").findOne({ _id });
+
+    res.status(200).json({
+      success: true,
+      message: "Booking completed successfully.",
+      booking: updated,
+    });
+  } catch (error) {
+    console.error("Booking completion failed:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Failed to complete booking.",
     });
   }
 });
