@@ -16,6 +16,36 @@ const APPROVAL_ACTIONS = new Map([
   ["reject", "rejected"],
 ]);
 
+// The booking statuses the platform stores, used to validate the optional
+// `?status=` filter on the all-bookings list.
+const BOOKING_STATUSES = [
+  "requested",
+  "accepted",
+  "in-progress",
+  "completed",
+  "rejected",
+  "cancelled",
+];
+
+// Account credential fields that must never leave the server, even if a
+// document somehow carries one.
+const CREDENTIAL_KEYS = [
+  "password",
+  "passwordHash",
+  "token",
+  "accessToken",
+  "refreshToken",
+];
+
+// Booking documents are denormalised strings (names, emails, phone numbers,
+// addresses) copied at booking time and never embed an account document, so
+// the stored record is already credential-free. The strip is a safety net.
+function toPublicBooking(booking) {
+  const copy = { ...booking };
+  for (const key of CREDENTIAL_KEYS) delete copy[key];
+  return copy;
+}
+
 // The user fields the Manage Users table renders. Anything else stored on
 // the account document stays private to the server.
 function toPublicUser(user) {
@@ -201,6 +231,47 @@ router.get("/services", verifyToken, verifyAdmin, async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Failed to fetch services.",
+    });
+  }
+});
+
+// GET /api/admin/bookings — every booking on the platform for the Manage
+// Bookings page, newest first. Bookings are denormalised documents, so no
+// user collection lookup is needed and no credentials can leak into the
+// payload. `?status=` optionally narrows the list to one booking status.
+router.get("/bookings", verifyToken, verifyAdmin, async (req, res) => {
+  try {
+    const db = req.app.locals.db;
+
+    const status =
+      typeof req.query.status === "string" ? req.query.status.trim() : "";
+
+    if (status && status !== "all" && !BOOKING_STATUSES.includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: "Unknown booking status filter.",
+      });
+    }
+
+    const filter = status && status !== "all" ? { status } : {};
+
+    const bookings = await db
+      .collection("bookings")
+      .find(filter)
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    res.status(200).json({
+      success: true,
+      count: bookings.length,
+      bookings: bookings.map(toPublicBooking),
+    });
+  } catch (error) {
+    console.error("Failed to fetch bookings for admin:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Failed to fetch bookings.",
     });
   }
 });
