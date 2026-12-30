@@ -65,18 +65,22 @@ export function createPaymentRouter({ stripe } = {}) {
         });
       }
 
+      // A paid booking can never open another Checkout Session. Checked first
+      // and tagged with its own code so callers can tell it apart from the
+      // other eligibility rejections.
+      if (booking.paymentStatus === "paid") {
+        return res.status(409).json({
+          success: false,
+          code: "BOOKING_ALREADY_PAID",
+          message: "This booking has already been paid.",
+        });
+      }
+
       // Eligibility: only completed work with a stored final amount can be paid.
       if (booking.status !== "completed") {
         return res.status(409).json({
           success: false,
           message: "Only completed bookings can be paid.",
-        });
-      }
-
-      if (booking.paymentStatus === "paid") {
-        return res.status(409).json({
-          success: false,
-          message: "This booking has already been paid.",
         });
       }
 
@@ -271,26 +275,39 @@ export function createPaymentRouter({ stripe } = {}) {
         });
       }
 
+      // A Checkout Session is permanently bound to the booking it was created
+      // for. If a stored payment record already owns this session id, its
+      // booking must be the one the event claims — otherwise a single session
+      // (or payment record) could settle a second booking.
+      const existing = await db
+        .collection("payments")
+        .findOne({ checkoutSessionId: session.id });
+
+      if (existing && String(existing.bookingId) !== bookingId) {
+        return res.status(409).json({
+          success: false,
+          code: "SESSION_BOOKING_MISMATCH",
+          message: "Checkout session does not belong to this booking.",
+        });
+      }
+
       const now = new Date();
       const paidAt =
         typeof event.created === "number" ? new Date(event.created * 1000) : now;
 
       // Same Checkout Session seen again (Stripe retries / duplicate
       // delivery): never insert a second payment document for it.
-      const existing = await db
-        .collection("payments")
-        .findOne({ checkoutSessionId: session.id });
-
       if (existing?.status === "succeeded") {
         await markBookingPaid(db, _id, paidAt);
 
         return res.status(200).json({ received: true, duplicate: true });
       }
 
-      // Upsert keyed by the session id: one payment document per session, no
-      // matter how many times the event is delivered.
+      // Upsert keyed by the session id *and* the verified booking id: one
+      // payment document per session, bound to exactly one booking, no matter
+      // how many times the event is delivered.
       await db.collection("payments").updateOne(
-        { checkoutSessionId: session.id },
+        { checkoutSessionId: session.id, bookingId: _id },
         {
           $set: {
             status: "succeeded",
