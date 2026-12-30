@@ -5,6 +5,7 @@ import { connectToMongoDB } from "./src/app/config/db.js";
 import serviceRoutes from "./src/routes/serviceRoutes.js";
 import bookingRoutes from "./src/routes/bookingRoutes.js";
 import adminRoutes from "./src/routes/adminRoutes.js";
+import paymentRoutes from "./src/routes/paymentRoutes.js";
 
 
 dotenv.config();
@@ -18,6 +19,11 @@ app.use(cors(
     credentials: true,
   }
 ));
+
+// Stripe verifies webhooks against the exact raw bytes that were sent, so this
+// path is parsed as a Buffer before express.json() runs. It must stay above
+// express.json(): body-parser skips a request whose body is already read.
+app.use("/api/payments/webhook", express.raw({ type: "application/json" }));
 app.use(express.json());
 
 app.use("/api/bookings", bookingRoutes);
@@ -25,6 +31,8 @@ app.use("/api/bookings", bookingRoutes);
 app.use("/api/services",serviceRoutes)
 
 app.use("/api/admin", adminRoutes);
+
+app.use("/api/payments", paymentRoutes);
 
 app.get("/",(req,res)=>{
     res.send("FixMate Backend is Running!")
