@@ -6,6 +6,7 @@ import serviceRoutes from "./src/routes/serviceRoutes.js";
 import bookingRoutes from "./src/routes/bookingRoutes.js";
 import adminRoutes from "./src/routes/adminRoutes.js";
 import paymentRoutes from "./src/routes/paymentRoutes.js";
+import uploadRoutes from "./src/routes/uploadRoutes.js";
 
 
 dotenv.config();
@@ -31,6 +32,8 @@ app.use("/api/bookings", bookingRoutes);
 app.use("/api/services",serviceRoutes)
 
 app.use("/api/admin", adminRoutes);
+
+app.use("/api/uploads", uploadRoutes);
 
 app.use("/api/payments", paymentRoutes);
 

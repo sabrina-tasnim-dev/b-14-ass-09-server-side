@@ -5,6 +5,17 @@ import { verifyTechnician } from "../middleware/verifyRole.js";
 
 const router = express.Router();
 
+// Canonical service categories enforced on both create and update.
+export const ALLOWED_CATEGORIES = [
+  "smartphone",
+  "laptop-pc",
+  "ac",
+  "refrigerator",
+  "tv",
+  "washing-machine",
+  "electrical",
+];
+
 // The service fields a technician may write. Approval and ownership fields
 // (approvalStatus, isAvailable, technician*) are never taken from the body.
 const SERVICE_FIELDS = [
@@ -49,6 +60,12 @@ function validateServicePayload(body = {}) {
     !value.serviceArea
   ) {
     return { message: "Please provide all required service information." };
+  }
+
+  if (!ALLOWED_CATEGORIES.includes(value.category)) {
+    return {
+      message: `Category must be one of: ${ALLOWED_CATEGORIES.join(", ")}.`,
+    };
   }
 
   const price = Number(value.basePrice);
